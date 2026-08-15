@@ -1,0 +1,252 @@
+// RescueNet AI - Emergency Intelligence Hub
+// Prisma schema. Covers the MVP (Users, Payments, ApiCalls, EmergencyRequests,
+// Hospitals) plus tables reserved for the remaining agents (Shelters,
+// RoadClosures, Alerts, Disasters, Notifications, Analytics) so they can be
+// wired in without a schema redesign.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum RiskLevel {
+  LOW
+  MODERATE
+  HIGH
+  SEVERE
+}
+
+enum PaymentStatus {
+  PENDING
+  SETTLED
+  FAILED
+}
+
+enum AgentName {
+  WEATHER
+  FLOOD
+  TRAFFIC
+  HOSPITAL
+  SHELTER
+  ROUTE
+  EARTHQUAKE
+  WILDFIRE
+  NEWS
+  SATELLITE
+}
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  name          String?
+  role          Role      @default(USER)
+  passwordHash  String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  chats              Chat[]
+  emergencyRequests  EmergencyRequest[]
+  payments           Payment[]
+  apiCalls           ApiCall[]
+  notifications      Notification[]
+
+  @@map("users")
+}
+
+model Chat {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String    @default("New conversation")
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  messages           ChatMessage[]
+  emergencyRequests  EmergencyRequest[]
+
+  @@map("chats")
+}
+
+model ChatMessage {
+  id        String   @id @default(uuid())
+  chatId    String
+  chat      Chat     @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  role      String   // "user" | "assistant"
+  content   String
+  createdAt DateTime @default(now())
+
+  @@map("chat_messages")
+}
+
+/// One row per coordinator query: the merged, AI-synthesized emergency report.
+model EmergencyRequest {
+  id               String    @id @default(uuid())
+  userId           String?
+  user             User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  chatId           String?
+  chat             Chat?     @relation(fields: [chatId], references: [id], onDelete: SetNull)
+
+  query            String
+  latitude         Float
+  longitude        Float
+  locationLabel    String?
+
+  agentsConsulted  String[]  // e.g. ["weather", "flood", "hospital"]
+  confidenceScore  Int       // 0-100
+  riskLevel        RiskLevel
+  summary          String
+  recommendations  String[]
+  rawAgentResults  Json
+
+  createdAt        DateTime  @default(now())
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("emergency_requests")
+}
+
+/// x402 payment settlements for premium agent API access.
+model Payment {
+  id          String        @id @default(uuid())
+  userId      String?
+  user        User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  agent       AgentName
+  amount      Decimal       @db.Decimal(18, 6)
+  asset       String        @default("ALGO")
+  network     String        @default("algorand-testnet")
+  payerWallet String
+  txId        String        @unique
+  status      PaymentStatus @default(PENDING)
+
+  createdAt   DateTime      @default(now())
+
+  @@index([userId])
+  @@index([agent])
+  @@map("payments")
+}
+
+/// Every call to a protected agent endpoint, for API usage / metrics dashboards.
+model ApiCall {
+  id           String     @id @default(uuid())
+  userId       String?
+  user         User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  agent        AgentName
+  endpoint     String
+  statusCode   Int
+  paid         Boolean    @default(false)
+  latencyMs    Int?
+  createdAt    DateTime   @default(now())
+
+  @@index([agent])
+  @@index([createdAt])
+  @@map("api_calls")
+}
+
+model Hospital {
+  id                String   @id @default(uuid())
+  name              String
+  latitude          Float
+  longitude         Float
+  address           String
+  phone             String?
+  emergencyServices Boolean  @default(true)
+  createdAt         DateTime @default(now())
+
+  @@map("hospitals")
+}
+
+/// Reserved for the Shelter Finder Agent.
+model Shelter {
+  id        String   @id @default(uuid())
+  name      String
+  latitude  Float
+  longitude Float
+  address   String
+  capacity  Int?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@map("shelters")
+}
+
+/// Reserved for the Traffic / Emergency Route agents.
+model RoadClosure {
+  id         String   @id @default(uuid())
+  roadName   String
+  latitude   Float
+  longitude  Float
+  reason     String
+  reportedAt DateTime @default(now())
+  isActive   Boolean  @default(true)
+
+  @@map("road_closures")
+}
+
+/// Reserved for Earthquake / Wildfire / News Verification agents and the
+/// admin "Emergency Monitoring" view.
+model Disaster {
+  id          String    @id @default(uuid())
+  type        String    // "flood" | "earthquake" | "wildfire" | "cyclone" | ...
+  latitude    Float
+  longitude   Float
+  severity    RiskLevel
+  description String
+  verified    Boolean   @default(false)
+  source      String?
+  startedAt   DateTime  @default(now())
+  endedAt     DateTime?
+
+  alerts      Alert[]
+
+  @@map("disasters")
+}
+
+model Alert {
+  id         String    @id @default(uuid())
+  disasterId String?
+  disaster   Disaster? @relation(fields: [disasterId], references: [id], onDelete: SetNull)
+  title      String
+  message    String
+  severity   RiskLevel
+  latitude   Float?
+  longitude  Float?
+  createdAt  DateTime  @default(now())
+
+  @@map("alerts")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@map("notifications")
+}
+
+/// Daily rollups for the admin analytics dashboard.
+model AnalyticsSnapshot {
+  id                String   @id @default(uuid())
+  date              DateTime @unique
+  totalRequests     Int      @default(0)
+  totalPayments     Int      @default(0)
+  totalRevenueAlgo  Decimal  @default(0) @db.Decimal(18, 6)
+  activeUsers       Int      @default(0)
+
+  @@map("analytics_snapshots")
+}
